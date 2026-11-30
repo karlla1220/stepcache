@@ -166,28 +166,29 @@ def _row_record(row) -> Record:
     return Record(*map(_from_column, _RECORD_COLUMNS, row))
 
 
+# The pipeline is a temp table keyed by step, so each manifest entry finds its step by index; joined to json_each, every
+# one of the entries was compared with every step (756k entries x 30 steps: 18 s, against 2.8 s).
+_STALE_PIPELINE = 'CREATE TEMP TABLE IF NOT EXISTS stale_pipeline (position INTEGER NOT NULL, step TEXT PRIMARY KEY, version_sha TEXT NOT NULL)'
 _STALE = """
-WITH pipeline (position, step, version_sha) AS (
-    SELECT key, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)
-), reasons (subject, position, kind_order, kind, step, value, components) AS (
+WITH reasons (subject, position, kind_order, kind, step, value, components) AS (
     SELECT DISTINCT e.subject, p.position, 0, 'version', e.step, e.version_sha, v.components
     FROM manifest_entries e
-    JOIN pipeline p ON p.step = e.step AND p.version_sha != e.version_sha
+    JOIN temp.stale_pipeline p ON p.step = e.step AND p.version_sha != e.version_sha
     LEFT JOIN versions v ON v.version_sha = e.version_sha
     UNION ALL
     SELECT DISTINCT e.subject, p.position, 1, 'record', e.step, e.key, NULL
     FROM manifest_entries e
-    JOIN pipeline p ON p.step = e.step
+    JOIN temp.stale_pipeline p ON p.step = e.step
     LEFT JOIN records r ON r.key = e.key
     WHERE e.key IS NOT NULL AND NOT e.failed AND r.result_sha IS NOT e.result_sha
     UNION ALL
     SELECT DISTINCT e.subject, p.position, 2, 'failed', e.step, e.key, NULL
     FROM manifest_entries e
-    JOIN pipeline p ON p.step = e.step
+    JOIN temp.stale_pipeline p ON p.step = e.step
     WHERE e.failed
     UNION ALL
     SELECT m.subject, p.position, 3, 'missing_step', p.step, NULL, NULL
-    FROM manifests m CROSS JOIN pipeline p
+    FROM manifests m CROSS JOIN temp.stale_pipeline p
     WHERE ? AND NOT EXISTS (SELECT 1 FROM manifest_entries e WHERE e.subject = m.subject AND e.step = p.step)
 )
 SELECT subject, kind, step, value, components FROM reasons ORDER BY subject, position, kind_order, value
@@ -509,7 +510,12 @@ class SqliteStore:
           may be None.
         - 'missing_step': only with `complete`, a pipeline step the manifest has no entry for.
         """
-        rows = self._conn().execute(_STALE, (json.dumps(list(pipeline.items())), complete)).fetchall()
+        c = self._conn()
+        c.execute(_STALE_PIPELINE)
+        c.execute('DELETE FROM temp.stale_pipeline')
+        c.executemany('INSERT INTO temp.stale_pipeline VALUES (?, ?, ?)',
+                      [(position, step, sha) for position, (step, sha) in enumerate(pipeline.items())])
+        rows = c.execute(_STALE, (complete,)).fetchall()
         return [
             (subject, kind, step, value, None if components is None else json.loads(components))
             for subject, kind, step, value, components in rows
