@@ -7,7 +7,7 @@ the step (its code, tools and settings). When a step changes, only the items who
 inputs or step identity changed run again, and items whose output comes out
 byte-identical stop the re-run there: later steps keep their cached results.
 
-Status: 0.2.1. The API may still change before 1.0.
+Status: 0.2.2. The API may still change before 1.0.
 
 ## Install
 
@@ -19,7 +19,7 @@ To install a tagged version from this repository instead, you need `git` on the 
 Slim container images such as `python:3.12-slim` do not have it.
 
 ```
-pip install git+https://github.com/karlla1220/stepcache@v0.2.1
+pip install git+https://github.com/karlla1220/stepcache@v0.2.2
 ```
 
 stepcache has no dependencies outside the standard library.
